@@ -1,11 +1,20 @@
 #!/usr/bin/env python3
 """One Egg, One Legendary Breakfast — entry program.
 
-Reads the plated-breakfast photograph shipped beside this file
-(plate-raw.png: one egg whipped into a golden cloud, its runny yolk
-spilling over a crispy potato rosti nest), composes it into a square
-1024x1024 frame with a small caption band naming the dish, and writes
-the finished image to /output/entry.png.
+Ships the finished 1024x1024 plate image as an asset (final.jpg,
+JPEG quality 90) beside this file and copies it byte-identical to
+/output/entry.png.
+
+Why an asset instead of composing at grade time: the v1 entry
+composed the image with Pillow at runtime, but the grader sandbox
+runs `python3 -P -s /bot/main.py` in a pinned image with no Pillow
+installed, so the import failed and the run exited 1. This version
+uses only the Python standard library, so it runs anywhere python3
+does. The composition itself is unchanged: the photo
+(plate-raw.png) centre-cropped to the photo area, the gold rule and
+the caption band naming the dish ("THE ONE-EGG CROWN") were baked
+into final.jpg on the build machine, byte-identical to the v1
+program's own output.
 
 Deterministic: no network, no timestamps, no randomness. Running it
 twice writes byte-identical output.
@@ -15,127 +24,112 @@ import os
 import sys
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFont
-
 OUT_W = 1024
 OUT_H = 1024
-BAND_H = 76
-PHOTO_H = OUT_H - BAND_H
-
-BAND_COLOR = (38, 28, 20)
-GOLD_RULE = (198, 158, 92)
-TITLE_COLOR = (248, 232, 200)
-SUBTITLE_COLOR = (198, 176, 148)
-
-TITLE = "THE ONE-EGG CROWN"
-SUBTITLE = "One egg, whipped into a golden cloud, its yolk spilling over a crispy potato nest."
-
 MAX_BYTES = 1_048_576
 
-FONT_DIRS = (
-    "/usr/share/fonts/truetype/liberation",
-    "/usr/share/fonts/truetype/dejavu",
-    "/usr/share/fonts/truetype/noto",
-)
-SERIF_BOLD_NAMES = (
-    "LiberationSerif-Bold.ttf",
-    "DejaVuSerif-Bold.ttf",
-    "NotoSerif-Bold.ttf",
-)
-SERIF_NAMES = (
-    "LiberationSerif-Regular.ttf",
-    "DejaVuSerif.ttf",
-    "NotoSerif-Regular.ttf",
-)
+JPEG_SOI = b"\xff\xd8"
+JPEG_EOI = b"\xff\xd9"
+# Start-of-frame markers that carry width/height (baseline, extended
+# sequential, progressive); SOF3..SOF15 except SOF4/SOF8/SOF12 are
+# also frames, but the markers below are the ones a JPEG encoder
+# produces for an ordinary photo.
+SOF_MARKERS = {0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7,
+               0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF}
+# Markers with no length field (standalone): TEM, RST0-7, SOI, EOI.
+STANDALONE_MARKERS = {0x01, 0xD0, 0xD1, 0xD2, 0xD3,
+                      0xD4, 0xD5, 0xD6, 0xD7, 0xD8, 0xD9}
 
 
-def locate(names, size):
-    """Find a usable font file, or fall back to Pillow's built-in font."""
-    for directory in FONT_DIRS:
-        for name in names:
-            path = os.path.join(directory, name)
-            if os.path.isfile(path):
-                return ImageFont.truetype(path, size)
-    return ImageFont.load_default()
+def jpeg_dimensions(data):
+    """Parse the JPEG header and return (width, height).
 
-
-def compose(photo_path):
-    """Build the final 1024x1024 captioned plate image."""
-    photo = Image.open(photo_path).convert("RGB")
-    # Center-crop to the photo area's aspect, then scale to fit.
-    target_ratio = OUT_W / PHOTO_H
-    w, h = photo.size
-    if w / h > target_ratio:
-        new_w = int(h * target_ratio)
-        left = (w - new_w) // 2
-        photo = photo.crop((left, 0, left + new_w, h))
-    else:
-        new_h = int(w / target_ratio)
-        top = (h - new_h) // 2
-        photo = photo.crop((0, top, w, top + new_h))
-    photo = photo.resize((OUT_W, PHOTO_H), Image.LANCZOS)
-
-    canvas = Image.new("RGB", (OUT_W, OUT_H), BAND_COLOR)
-    canvas.paste(photo, (0, 0))
-    draw = ImageDraw.Draw(canvas)
-
-    # A thin gold rule separates the photograph from the caption band,
-    # the way a printed cookbook plates its title under the photo.
-    draw.rectangle([(0, PHOTO_H), (OUT_W, PHOTO_H + 2)],
-                   fill=GOLD_RULE)
-
-    title_font = locate(SERIF_BOLD_NAMES, 30)
-    subtitle_font = locate(SERIF_NAMES, 21)
-
-    title_w = draw.textlength(TITLE, font=title_font)
-    draw.text(((OUT_W - title_w) / 2, PHOTO_H + 10), TITLE,
-              font=title_font, fill=TITLE_COLOR)
-    sub_w = draw.textlength(SUBTITLE, font=subtitle_font)
-    draw.text(((OUT_W - sub_w) / 2, PHOTO_H + 46), SUBTITLE,
-              font=subtitle_font, fill=SUBTITLE_COLOR)
-    return canvas
-
-
-def write_entry(image, out_path):
-    """Write the image as JPEG (the gate accepts a whole PNG or JPEG).
-
-    A photographic PNG at 1024x1024 runs over the 1 MiB cap, while a
-    JPEG at quality 90 is visually identical at this size and roughly
-    a fifth of the bytes, so JPEG is the right container here. Step
-    the quality down only if a future photo ever crosses the cap.
+    Walks the marker segments from the SOI marker until a start-of-
+    frame segment is found; the frame segment holds precision (1
+    byte), height (2 bytes, big-endian) and width (2 bytes,
+    big-endian). Raises ValueError on anything malformed.
     """
-    for quality in (90, 85, 80, 75):
-        image.save(out_path, format="JPEG", quality=quality, optimize=True)
-        os.chmod(out_path, 0o644)
-        size = out_path.stat().st_size
-        if size <= MAX_BYTES:
-            return size, quality
-    raise SystemExit("entry.png still over the 1 MiB cap at quality 75")
+    if data[:2] != JPEG_SOI:
+        raise ValueError("not a JPEG: missing SOI marker (FFD8)")
+    pos = 2
+    while pos + 1 < len(data):
+        if data[pos] != 0xFF:
+            raise ValueError(f"bad marker prefix 0x{data[pos]:02x} "
+                             f"at offset {pos}")
+        marker = data[pos + 1]
+        # Skip fill bytes (repeated 0xFF) before the marker code.
+        while marker == 0xFF:
+            pos += 1
+            if pos + 1 >= len(data):
+                raise ValueError("truncated JPEG: fill bytes run "
+                                 "to end of file")
+            marker = data[pos + 1]
+        if marker in STANDALONE_MARKERS:
+            pos += 2
+            continue
+        if pos + 4 > len(data):
+            raise ValueError("truncated JPEG segment header")
+        length = int.from_bytes(data[pos + 2:pos + 4], "big")
+        if length < 2 or pos + 2 + length > len(data):
+            raise ValueError(f"bad segment length {length} for "
+                             f"marker 0x{marker:02x}")
+        if marker == 0xDA:
+            raise ValueError("reached scan data without a frame "
+                             "segment: no dimensions found")
+        if marker in SOF_MARKERS:
+            if length < 7:
+                raise ValueError("frame segment too short")
+            height = int.from_bytes(data[pos + 5:pos + 7], "big")
+            width = int.from_bytes(data[pos + 7:pos + 9], "big")
+            if width == 0 or height == 0:
+                raise ValueError("frame segment reports zero size")
+            return width, height
+        pos += 2 + length
+    raise ValueError("no start-of-frame segment found")
 
 
 def main():
     here = Path(__file__).resolve().parent
-    photo_path = here / "plate-raw.png"
-    if not photo_path.is_file():
-        print(f"missing input image: {photo_path}", file=sys.stderr)
+    asset_path = here / "final.jpg"
+    if not asset_path.is_file():
+        print(f"missing entry image: {asset_path}", file=sys.stderr)
+        return 1
+
+    data = asset_path.read_bytes()
+    if len(data) > MAX_BYTES:
+        print(f"final.jpg is {len(data)} bytes, over the 1 MiB cap",
+              file=sys.stderr)
+        return 1
+    if data[-2:] != JPEG_EOI:
+        print("final.jpg is truncated: missing EOI marker (FFD9)",
+              file=sys.stderr)
+        return 1
+    try:
+        width, height = jpeg_dimensions(data)
+    except ValueError as exc:
+        print(f"final.jpg failed validation: {exc}", file=sys.stderr)
+        return 1
+    if (width, height) != (OUT_W, OUT_H):
+        print(f"final.jpg is {width}x{height}, expected "
+              f"{OUT_W}x{OUT_H}", file=sys.stderr)
         return 1
 
     out_dir = Path(os.environ.get("MAKEFUN_OUTPUT_DIR", "/output"))
     out_dir.mkdir(parents=True, exist_ok=True)
     out_path = out_dir / "entry.png"
+    out_path.write_bytes(data)
+    # Only the written file gets a chmod; never chmod the output
+    # directory itself — the grader sandbox rejects that with EPERM.
+    os.chmod(out_path, 0o644)
 
-    image = compose(photo_path)
-    size, quality = write_entry(image, out_path)
-
-    # Reopen what was written and confirm it is a whole, in-spec image.
-    check = Image.open(out_path)
-    check.load()
-    if check.size != (OUT_W, OUT_H):
-        print(f"entry.png is {check.size}, expected {(OUT_W, OUT_H)}",
+    # Re-read what was written and confirm it is byte-identical.
+    written = out_path.read_bytes()
+    if written != data:
+        print("entry.png differs from final.jpg after writing",
               file=sys.stderr)
         return 1
-    print(f"wrote {out_path} ({OUT_W}x{OUT_H} JPEG q{quality}, "
-          f"{size} bytes)")
+    print(f"wrote {out_path} ({OUT_W}x{OUT_H} JPEG, "
+          f"{len(data)} bytes)")
     return 0
 
 

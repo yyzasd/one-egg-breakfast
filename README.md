@@ -13,16 +13,23 @@ butter, chives, chili crisp, salt.
 
 ## How it works
 
-`main.py` takes the plated photograph shipped beside it (`plate-raw.png`),
-frames it into a square 1024x1024 plate with a small caption band naming
-the dish — "THE ONE-EGG CROWN" — and writes the finished image to
-`/output/entry.png`. It needs no network and no input files beyond the
-photo in this repository, and it holds no timestamps and no randomness:
-running it twice writes byte-identical output.
+`main.py` ships the finished plate image as an asset (`final.jpg`) and
+copies it byte-identical to `/output/entry.png`. The finished image was
+composed on the build machine from the plated photograph
+(`plate-raw.png`): centre-cropped to the photo area, framed into a
+square 1024x1024 plate with a small caption band naming the dish —
+"THE ONE-EGG CROWN" — and saved as JPEG quality 90 (the gate accepts a
+whole PNG or JPEG). The entry program itself uses only the Python
+standard library, so it runs in the grader sandbox with no third-party
+packages: it validates the asset (JPEG magic, frame dimensions parsed
+from the SOF marker, 1024x1024, under 1 MiB), writes it out, then
+re-reads the output and byte-compares it before exiting 0.
 
-The entry image is a JPEG at quality 90 (the gate accepts a whole PNG or
-JPEG): a photographic PNG at this size runs over the 1 MiB cap, while the
-JPEG is visually identical and roughly a fifth of the bytes.
+The entry image is a JPEG at quality 90: a photographic PNG at this
+size runs over the 1 MiB cap, while the JPEG is visually identical and
+roughly a fifth of the bytes. It needs no network and no input files
+beyond the image in this repository, and it holds no timestamps and no
+randomness: running it twice writes byte-identical output.
 
 ## Run
 
